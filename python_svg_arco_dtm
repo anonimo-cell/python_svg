@@ -1,0 +1,157 @@
+import os
+import glob
+import numpy as np
+import matplotlib.pyplot as plt
+from svgpathtools import svg2paths
+
+def obtener_puntos_svg(filepath, num_puntos=300):
+    paths, attributes = svg2paths(filepath)
+    if not paths:
+        return None
+    path_principal = max(paths, key=lambda p: p.length())
+    puntos = []
+    for i in range(num_puntos):
+        t = i / float(num_puntos)
+        punto = path_principal.point(t)
+        puntos.append([punto.real, punto.imag])
+    return np.array(puntos)
+
+def alinear_curvas(referencia, objetivo):
+    min_distancia = float('inf')
+    mejor_alineacion = objetivo
+    N = len(referencia)
+    for shift in range(N):
+        objetivo_desplazado = np.roll(objetivo, shift, axis=0)
+        H = np.dot(objetivo_desplazado.T, referencia)
+        U, S, Vt = np.linalg.svd(H)
+        R = np.dot(Vt.T, U.T)
+        if np.linalg.det(R) < 0:
+            Vt[1, :] *= -1
+            R = np.dot(Vt.T, U.T)
+        objetivo_rotado = np.dot(objetivo_desplazado, R.T)
+        distancia = np.sum((referencia - objetivo_rotado)**2)
+        if distancia < min_distancia:
+            min_distancia = distancia
+            mejor_alineacion = objetivo_rotado
+    return mejor_alineacion
+
+def calcular_envolvente_maxima(curvas, num_puntos=300):
+    """Calcula el contorno exterior máximo."""
+    angulos_comunes = np.linspace(-np.pi, np.pi, num_puntos)
+    radios_maximos = np.zeros(num_puntos)
+    
+    for curva in curvas:
+        radios = np.linalg.norm(curva, axis=1)
+        angulos = np.arctan2(curva[:, 1], curva[:, 0])
+        idx_sort = np.argsort(angulos)
+        angulos_ord = angulos[idx_sort]
+        radios_ord = radios[idx_sort]
+        
+        angulos_ext = np.concatenate([angulos_ord - 2*np.pi, angulos_ord, angulos_ord + 2*np.pi])
+        radios_ext = np.concatenate([radios_ord, radios_ord, radios_ord])
+        
+        radios_interp = np.interp(angulos_comunes, angulos_ext, radios_ext)
+        radios_maximos = np.maximum(radios_maximos, radios_interp)
+        
+    x = radios_maximos * np.cos(angulos_comunes)
+    y = radios_maximos * np.sin(angulos_comunes)
+    return np.column_stack((x, y))
+
+def suavizar_fourier(curva, num_armonicos=6):
+    """Suaviza la curva eliminando el ruido usando FFT."""
+    z = curva[:, 0] + 1j * curva[:, 1]
+    Z = np.fft.fft(z)
+    Z_filtrado = np.zeros_like(Z)
+    
+    # Mantenemos los armónicos bajos (la forma general y ancha)
+    Z_filtrado[:num_armonicos] = Z[:num_armonicos]
+    if num_armonicos > 1:
+        Z_filtrado[-num_armonicos+1:] = Z[-num_armonicos+1:]
+        
+    z_suave = np.fft.ifft(Z_filtrado)
+    return np.column_stack((z_suave.real, z_suave.imag))
+
+def guardar_curva_svg(curva, nombre_archivo="curva_maestra_ancha.svg"):
+    min_x, min_y = np.min(curva, axis=0)
+    max_x, max_y = np.max(curva, axis=0)
+    width = max_x - min_x
+    height = max_y - min_y
+    margin_x = width * 0.1 if width > 0 else 10
+    margin_y = height * 0.1 if height > 0 else 10
+    viewbox_x = min_x - margin_x
+    viewbox_y = min_y - margin_y
+    viewbox_w = width + 2 * margin_x
+    viewbox_h = height + 2 * margin_y
+
+    d_string = f"M {curva[0][0]:.4f} {curva[0][1]:.4f} "
+    for pt in curva[1:]:
+        d_string += f"L {pt[0]:.4f} {pt[1]:.4f} "
+    d_string += "Z"
+    
+    svg_content = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="{viewbox_x:.4f} {viewbox_y:.4f} {viewbox_w:.4f} {viewbox_h:.4f}" width="100%" height="100%">
+  <path d="{d_string}" fill="none" stroke="#D35400" stroke-width="{width * 0.015:.5f}" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>'''
+    
+    with open(nombre_archivo, "w", encoding="utf-8") as f:
+        f.write(svg_content)
+    print(f"\n[INFO] Archivo SVG de la curva maestra exportado como: {nombre_archivo}")
+
+def procesar_muñecas_maestra(directorio=".", num_puntos=300):
+    archivos_svg = glob.glob(os.path.join(directorio, "*.svg"))
+    archivos_svg = [f for f in archivos_svg if "maestra" not in f and "generica" not in f]
+    
+    if not archivos_svg:
+        print("No se encontraron archivos SVG originales.")
+        return
+
+    curvas = []
+    for archivo in archivos_svg:
+        puntos = obtener_puntos_svg(archivo, num_puntos)
+        if puntos is not None:
+            curvas.append(puntos)
+
+    # 1. Centrar sin forzar que todas midan lo mismo (para respetar las proporciones anchas)
+    curvas_centradas = []
+    for curva in curvas:
+        centroide = np.mean(curva, axis=0)
+        curvas_centradas.append(curva - centroide)
+
+    # 2. Alinear rotaciones
+    referencia = curvas_centradas[0]
+    curvas_alineadas = [referencia]
+    for i in range(1, len(curvas_centradas)):
+        curva_alineada = alinear_curvas(referencia, curvas_centradas[i])
+        curvas_alineadas.append(curva_alineada)
+
+    # 3. ENVOLVENTE MÁXIMA (Captura toda la anchura)
+    curva_ancha_bruta = calcular_envolvente_maxima(curvas_alineadas, num_puntos)
+
+    # 4. SUAVIZADO POR FOURIER (Convierte la envolvente en una forma de diseño perfecta)
+    curva_maestra_ancha = suavizar_fourier(curva_ancha_bruta, num_armonicos=6)
+
+    # 5. Guardar SVG
+    guardar_curva_svg(curva_maestra_ancha, "curva_maestra_ancha.svg")
+
+    # 6. Visualizar
+    plt.figure(figsize=(10, 10))
+    for curva in curvas_alineadas:
+        c_cerrada = np.vstack((curva, curva[0])) 
+        plt.plot(c_cerrada[:, 0], c_cerrada[:, 1], color='gray', alpha=0.3, linestyle='--')
+
+    ancha_cerrada = np.vstack((curva_maestra_ancha, curva_maestra_ancha[0]))
+    plt.plot(ancha_cerrada[:, 0], ancha_cerrada[:, 1], color='#D35400', linewidth=3, label='Curva Maestra Ancha (Envolvente Suavizada)')
+
+    plt.title("Generación de Curva Maestra Ancha (Respeta los huesos)")
+    plt.legend()
+    plt.axis('equal')
+    plt.grid(True)
+
+ # NUEVO: Guardar también el gráfico completo como SVG
+    plt.savefig("comparacion_curvaturas.svg", format="svg", bbox_inches="tight")
+    print("[INFO] Gráfico comparativo exportado como: comparacion_curvaturas.svg")
+    
+    
+    plt.show()
+
+if __name__ == "__main__":
+    procesar_muñecas_maestra()
