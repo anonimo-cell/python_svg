@@ -1,0 +1,49 @@
+import numpy as np
+import matplotlib.pyplot as plt
+import scipy.stats as stats
+
+# Tus 14 datos (sustituye por tus medidas de ancho)
+datos = [28, 28, 33, 28, 34, 29, 31, 26, 28, 26, 24, 29, 29, 29]
+
+
+# 1. Calcular media y desviación estándar
+mu = np.mean(datos)
+sigma = np.std(datos)
+
+# 2. Calcular Percentiles 5 y 95
+p5 = np.round(np.percentile(datos, 5), 3)
+p95 = np.round(np.percentile(datos, 95), 3)
+media = np.round(mu, 3)
+
+print(f"--- RESULTADOS TALLAS (mm) ---")
+print(f"Percentil 5 (Small):  {p5:.3f} mm")
+print(f"Media (Base):         {media:.3f} mm")
+print(f"Percentil 95 (Large): {p95:.3f} mm")
+
+# 3. Calcular factores de escala para tu curva maestra
+# Factor = Medida Talla / Medida Media
+factor_s = np.round(p5 / media, 3)
+factor_l = np.round(p95 / media, 3)
+
+print(f"\n--- FACTORES DE ESCALA ---")
+print(f"Multiplicar tu curva maestra por {factor_s:.3f} para Talla Small")
+print(f"Multiplicar tu curva maestra por {factor_l:.3f} para Talla Large")
+
+# 4. Graficar
+x = np.linspace(min(datos) - 5, max(datos) + 5, 200)
+y = stats.norm.pdf(x, mu, sigma)
+
+plt.figure(figsize=(10, 6))
+plt.plot(x, y, color='blue', lw=2, label='Distribución de tus 14 datos')
+plt.fill_between(x, y, color='blue', alpha=0.1)
+
+plt.axvline(p5, color='red', linestyle='--', label=f'P5 (Small): {p5:.3f}')
+plt.axvline(media, color='black', linestyle='-', label=f'Media: {media:.3f}')
+plt.axvline(p95, color='green', linestyle='--', label=f'P95 (Large): {p95:.3f}')
+
+plt.title('Distribución de Medidas y Percentiles (precisión 3 decimales)')
+plt.xlabel('Medida (mm)')
+plt.ylabel('Densidad de probabilidad')
+plt.legend()
+plt.grid(True, alpha=0.3)
+plt.show()
